@@ -5078,7 +5078,7 @@ function ComparateurTab({ transactions, categoryGroups, allMonths }: {
 
   // Une dépense est une "charge fixe" si elle correspond à une ligne de la liste du Pilotage de fin de mois.
   const isListedFixed = (t: Transaction) => FIXED_MONTH_CHARGES_GLOBAL.some((c) => !c.onlyMonth && t.type === "Dépense" &&
-    normalizeText(t.category) === normalizeText(c.category) && (!c.subcategory || normalizeText(t.subcategory || "") === normalizeText(c.subcategory)) && (!c.minAmount || t.amount >= c.minAmount));
+    normalizeText(t.category) === normalizeText(c.category) && (!c.subcategory || normalizeText(t.subcategory || "") === normalizeText(c.subcategory)) && (!c.minAmount || t.amount >= c.minAmount) && (!c.maxAmount || t.amount <= c.maxAmount));
 
   // Rythme de chaque mois (tableau + graphique), sur demande explicite de l'utilisateur (17/10/2026).
   const [rythmeMode, setRythmeMode] = useState<"entier" | "jusqu_a">("entier");
@@ -15401,7 +15401,7 @@ function ExportTab({ filtered, filters, setFilters, allMonths }: { filtered: any
 // ============================================================
 // dayFrom/dayTo : jour(s) du mois où la charge tombe habituellement (absents = date imprécise).
 // onlyMonth : charge ponctuelle valable pour un seul mois ("2026_10").
-interface FixedMonthCharge { id: string; label: string; amount: number; category: string; subcategory?: string; dayFrom?: number; dayTo?: number; onlyMonth?: string; minAmount?: number; }
+interface FixedMonthCharge { id: string; label: string; amount: number; category: string; subcategory?: string; dayFrom?: number; dayTo?: number; onlyMonth?: string; minAmount?: number; maxAmount?: number; }
 interface ExpectedIncome { id: string; label: string; amount: number; day?: number; received?: boolean; }
 interface FixedMonthEntry { paid?: boolean; amount?: number; skip?: boolean; links?: string[]; }
 type FixedMonthState = Record<string, Record<string, FixedMonthEntry>>;
@@ -15417,7 +15417,7 @@ const DEFAULT_FIXED_MONTH_CHARGES: FixedMonthCharge[] = [
   { id: "fm-grundfos-internet-2", label: "Grundfos · Internet (date imprécise)", amount: 10000, category: "GRUNDFOS", subcategory: "Internet" },
   { id: "fm-claude", label: "Claude", amount: 12700, category: "Abonnements", subcategory: "Claude", dayFrom: 8, dayTo: 8 },
   { id: "fm-spotify", label: "Spotify", amount: 2100, category: "Abonnements", subcategory: "Spotify", dayFrom: 11, dayTo: 11 },
-  { id: "fm-frais-bancaires", label: "Frais bancaires", amount: 14500, category: "Ajustement", subcategory: "Frais Bancaire", dayFrom: 30, dayTo: 30, minAmount: 14500 },
+  { id: "fm-frais-bancaires", label: "Frais bancaires", amount: 14500, category: "Ajustement", subcategory: "Frais Bancaire", dayFrom: 30, dayTo: 30, minAmount: 14500, maxAmount: 14500 },
 ];
 // Copie "globale" lue par detectRecurringExpenses (Conseiller quotidien, bandeau d'alerte…),
 // alimentée à chaque rendu par le composant racine — même mécanisme que CUSTOM_DEP_SUBCATS.
@@ -15436,7 +15436,8 @@ function computeFixedMonth(transactions: Transaction[], charges: FixedMonthCharg
   const matches = (t: Transaction, c: FixedMonthCharge) =>
     normalizeText(t.category) === normalizeText(c.category) &&
     (!c.subcategory || normalizeText(t.subcategory || "") === normalizeText(c.subcategory)) &&
-    (!c.minAmount || t.amount >= c.minAmount);
+    (!c.minAmount || t.amount >= c.minAmount) &&
+    (!c.maxAmount || t.amount <= c.maxAmount);
   const linkedAll = new Set<string>();
   active.forEach((c) => (st[c.id]?.links || []).forEach((id) => { if (byId.has(id)) linkedAll.add(id); }));
 
@@ -15449,11 +15450,11 @@ function computeFixedMonth(transactions: Transaction[], charges: FixedMonthCharg
     const amountDue = e.amount ?? c.amount;
     if (e.skip) return { ...c, amountDue, paid: 0, remaining: 0, status: "skip", linkedSum: 0 };
     const linkedSum = (e.links || []).reduce((a, id) => a + (byId.get(id)?.amount || 0), 0);
-    const key = `${normalizeText(c.category)}|${normalizeText(c.subcategory || "")}|${c.minAmount || 0}`;
+    const key = `${normalizeText(c.category)}|${normalizeText(c.subcategory || "")}|${c.minAmount || 0}|${c.maxAmount || 0}`;
     // Une transaction ne paie qu'une seule ligne : si une ligne plus stricte (minAmount plus élevé) de la même
     // catégorie la réclame (ex. paiement Hemra de 50 000), elle ne compte pas pour la ligne « date imprécise ».
     const claimedByStricter = (t: Transaction) => active.some((d) => d.id !== c.id && !st[d.id]?.skip && (d.minAmount || 0) > (c.minAmount || 0) &&
-      normalizeText(d.category) === normalizeText(c.category) && normalizeText(d.subcategory || "") === normalizeText(c.subcategory || "") && t.amount >= (d.minAmount || 0));
+      normalizeText(d.category) === normalizeText(c.category) && normalizeText(d.subcategory || "") === normalizeText(c.subcategory || "") && t.amount >= (d.minAmount || 0) && (!d.maxAmount || t.amount <= d.maxAmount));
     if (pools[key] === undefined) pools[key] = monthTx.filter((t) => matches(t, c) && !linkedAll.has(t.id) && !claimedByStricter(t)).reduce((a, t) => a + t.amount, 0);
     const auto = Math.min(pools[key], Math.max(0, amountDue - linkedSum));
     pools[key] -= auto;
@@ -15484,7 +15485,7 @@ function FixedChargeManageSheet({ row, monthKey, transactions, accounts, entry, 
   const today = todayISO();
   const monthTx = transactions.filter((t) => t.type === "Dépense" && dateToMonthKey(t.date) === monthKey && t.date <= today).sort((a, b) => b.date.localeCompare(a.date));
   const links = entry.links || [];
-  const sameCat = (t: Transaction) => normalizeText(t.category) === normalizeText(row.category) && (!row.subcategory || normalizeText(t.subcategory || "") === normalizeText(row.subcategory)) && (!row.minAmount || t.amount >= row.minAmount);
+  const sameCat = (t: Transaction) => normalizeText(t.category) === normalizeText(row.category) && (!row.subcategory || normalizeText(t.subcategory || "") === normalizeText(row.subcategory)) && (!row.minAmount || t.amount >= row.minAmount) && (!row.maxAmount || t.amount <= row.maxAmount);
   const candidates = [...monthTx.filter(sameCat), ...monthTx.filter((t) => !sameCat(t))];
   const detected = monthTx.filter((t) => sameCat(t) || links.includes(t.id));
   const toggleLink = (id: string) => onEntry({ links: links.includes(id) ? links.filter((x) => x !== id) : [...links, id] });
@@ -15606,6 +15607,9 @@ function FixedChargeManageSheet({ row, monthKey, transactions, accounts, entry, 
             <div><div style={lbl}>Seules les transactions de ce montant ou plus comptent pour cette charge (FCFA)</div>
               <input type="text" inputMode="numeric" style={inputStyle} value={row.minAmount ?? ""} placeholder="0 = toutes" onChange={(e) => { const v = Number(e.target.value.replace(/\D/g, "")); onCharge({ minAmount: v > 0 ? v : 0 }); }} />
               <div style={{ fontSize: 11, color: COLOR.inkMuted, marginTop: 4, lineHeight: 1.5 }}>Exemple : mets 14 500 pour les frais bancaires. Un paiement de 14 500 est reconnu comme ce frais fixe ; les petits frais (500, 800…) sont des dépenses variables, comptées dans ton rythme du jour et jamais dans cette charge. Laisse vide pour que toutes les transactions de la catégorie comptent.</div></div>
+            <div><div style={lbl}>Les transactions plus grosses que ce montant ne comptent pas pour cette charge (FCFA)</div>
+              <input type="text" inputMode="numeric" style={inputStyle} value={row.maxAmount ?? ""} placeholder="0 = pas de plafond" onChange={(e) => { const v = Number(e.target.value.replace(/\D/g, "")); onCharge({ maxAmount: v > 0 ? v : 0 }); }} />
+              <div style={{ fontSize: 11, color: COLOR.inkMuted, marginTop: 4, lineHeight: 1.5 }}>Exemple : mets aussi 14 500 pour les frais bancaires. Ainsi un autre frais plus important dans la même sous-catégorie (ex. « Étrange » de 37 645) n'est pas pris pour le frais fixe du 30 : il reste une dépense ordinaire et la charge attend son vrai paiement.</div></div>
             <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12.5, color: COLOR.ink, cursor: "pointer" }}>
               <input type="checkbox" checked={!!row.onlyMonth} onChange={(e) => onCharge({ onlyMonth: e.target.checked ? monthKey : undefined })} /> Charge ponctuelle (ce mois seulement, disparaît le mois suivant)
             </label>
@@ -16813,6 +16817,12 @@ export default function GrandLivre() {
   useEffect(() => {
     if (fixedMonthCharges.some((c) => c.id === "fm-frais-bancaires" && (c.minAmount === undefined || c.minAmount === 10000))) {
       setFixedMonthCharges(fixedMonthCharges.map((c) => (c.id === "fm-frais-bancaires" && (c.minAmount === undefined || c.minAmount === 10000) ? { ...c, minAmount: 14500 } : c)));
+    }
+  }, [fixedMonthCharges]);
+  // Migration unique : le frais fixe de 14 500 ne doit pas absorber un autre frais plus gros (ex. « Étrange » 37 645) → plafond.
+  useEffect(() => {
+    if (fixedMonthCharges.some((c) => c.id === "fm-frais-bancaires" && c.maxAmount === undefined)) {
+      setFixedMonthCharges(fixedMonthCharges.map((c) => (c.id === "fm-frais-bancaires" && c.maxAmount === undefined ? { ...c, maxAmount: c.minAmount || c.amount || 14500 } : c)));
     }
   }, [fixedMonthCharges]);
   // Migration unique : Hemra 50 000 est une charge fixe (comme les frais bancaires) → seul un paiement ≥ 50 000 la couvre.
