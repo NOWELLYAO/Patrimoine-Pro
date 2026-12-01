@@ -15403,7 +15403,7 @@ function ExportTab({ filtered, filters, setFilters, allMonths }: { filtered: any
 // onlyMonth : charge ponctuelle valable pour un seul mois ("2026_10").
 interface FixedMonthCharge { id: string; label: string; amount: number; category: string; subcategory?: string; dayFrom?: number; dayTo?: number; onlyMonth?: string; minAmount?: number; maxAmount?: number; }
 interface ExpectedIncome { id: string; label: string; amount: number; day?: number; received?: boolean; }
-interface FixedMonthEntry { paid?: boolean; amount?: number; skip?: boolean; links?: string[]; }
+interface FixedMonthEntry { paid?: boolean; amount?: number; skip?: boolean; links?: string[]; excluded?: string[]; }
 type FixedMonthState = Record<string, Record<string, FixedMonthEntry>>;
 const DEFAULT_FIXED_MONTH_CHARGES: FixedMonthCharge[] = [
   { id: "fm-loyer", label: "Loyer", amount: 650000, category: "Logement", subcategory: "Location", dayFrom: 27, dayTo: 31 },
@@ -15440,6 +15440,10 @@ function computeFixedMonth(transactions: Transaction[], charges: FixedMonthCharg
     (!c.maxAmount || t.amount <= c.maxAmount);
   const linkedAll = new Set<string>();
   active.forEach((c) => (st[c.id]?.links || []).forEach((id) => { if (byId.has(id)) linkedAll.add(id); }));
+  // Transactions que l'utilisateur a décidé de « ne plus compter » ce mois-ci pour une charge
+  // (« décocher le payé ») : elles redeviennent de simples dépenses.
+  const excludedAll = new Set<string>();
+  active.forEach((c) => (st[c.id]?.excluded || []).forEach((id) => excludedAll.add(id)));
 
   // Plusieurs lignes peuvent viser la même catégorie (ex. Hemra : 50 000 datés + 30 000 à date
   // imprécise) : le total payé est réparti dans l'ordre, lignes datées d'abord, sans double compte.
@@ -15455,7 +15459,7 @@ function computeFixedMonth(transactions: Transaction[], charges: FixedMonthCharg
     // catégorie la réclame (ex. paiement Hemra de 50 000), elle ne compte pas pour la ligne « date imprécise ».
     const claimedByStricter = (t: Transaction) => active.some((d) => d.id !== c.id && !st[d.id]?.skip && (d.minAmount || 0) > (c.minAmount || 0) &&
       normalizeText(d.category) === normalizeText(c.category) && normalizeText(d.subcategory || "") === normalizeText(c.subcategory || "") && t.amount >= (d.minAmount || 0) && (!d.maxAmount || t.amount <= d.maxAmount));
-    if (pools[key] === undefined) pools[key] = monthTx.filter((t) => matches(t, c) && !linkedAll.has(t.id) && !claimedByStricter(t)).reduce((a, t) => a + t.amount, 0);
+    if (pools[key] === undefined) pools[key] = monthTx.filter((t) => matches(t, c) && !linkedAll.has(t.id) && !excludedAll.has(t.id) && !claimedByStricter(t)).reduce((a, t) => a + t.amount, 0);
     const auto = Math.min(pools[key], Math.max(0, amountDue - linkedSum));
     pools[key] -= auto;
     const paid = linkedSum + auto;
@@ -15463,7 +15467,7 @@ function computeFixedMonth(transactions: Transaction[], charges: FixedMonthCharg
     return { ...c, amountDue, paid, remaining, status: e.paid && paid < amountDue ? "manual" : remaining === 0 ? "paid" : "open", linkedSum };
   });
   const remainingTotal = rows.reduce((a, r) => a + r.remaining, 0);
-  const isFixedTx = (t: Transaction) => linkedAll.has(t.id) || rows.some((r) => r.status !== "skip" && t.type === "Dépense" && matches(t, r));
+  const isFixedTx = (t: Transaction) => linkedAll.has(t.id) || (!excludedAll.has(t.id) && rows.some((r) => r.status !== "skip" && t.type === "Dépense" && matches(t, r)));
   return { rows, remainingTotal, isFixedTx, matches };
 }
 
@@ -15488,6 +15492,8 @@ function FixedChargeManageSheet({ row, monthKey, transactions, accounts, entry, 
   const sameCat = (t: Transaction) => normalizeText(t.category) === normalizeText(row.category) && (!row.subcategory || normalizeText(t.subcategory || "") === normalizeText(row.subcategory)) && (!row.minAmount || t.amount >= row.minAmount) && (!row.maxAmount || t.amount <= row.maxAmount);
   const candidates = [...monthTx.filter(sameCat), ...monthTx.filter((t) => !sameCat(t))];
   const detected = monthTx.filter((t) => sameCat(t) || links.includes(t.id));
+  const excludedIds = entry.excluded || [];
+  const toggleExclude = (id: string) => onEntry({ excluded: excludedIds.includes(id) ? excludedIds.filter((x) => x !== id) : [...excludedIds, id] });
   const toggleLink = (id: string) => onEntry({ links: links.includes(id) ? links.filter((x) => x !== id) : [...links, id] });
   const num = (s: string) => Number(s.replace(/\D/g, "")) || 0;
   const isPaid = row.status === "paid" || row.status === "manual";
@@ -15524,12 +15530,22 @@ function FixedChargeManageSheet({ row, monthKey, transactions, accounts, entry, 
         {detected.length > 0 && (
           <div style={{ marginBottom: 14 }}>
             <div style={lbl}>Transactions comptées pour cette charge</div>
-            {detected.map((t) => (
-              <div key={t.id} style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, padding: "3px 0", color: COLOR.ink }}>
-                <span>{t.date.slice(8, 10)}/{t.date.slice(5, 7)} · {t.category}{t.subcategory ? ` › ${t.subcategory}` : ""}{t.note ? ` · ${t.note}` : ""}{links.includes(t.id) ? " 🔗" : ""}</span>
-                <span style={{ fontFamily: "'IBM Plex Mono', monospace", color: COLOR.emeraldSoft }}>{fmt(t.amount)}</span>
-              </div>
-            ))}
+            {detected.map((t) => {
+              const off = excludedIds.includes(t.id) && !links.includes(t.id);
+              return (
+                <div key={t.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: 12.5, padding: "4px 0", color: off ? COLOR.inkMuted : COLOR.ink }}>
+                  <span style={{ flex: 1, textDecoration: off ? "line-through" : "none" }}>{t.date.slice(8, 10)}/{t.date.slice(5, 7)} · {t.category}{t.subcategory ? ` › ${t.subcategory}` : ""}{t.note ? ` · ${t.note}` : ""}{links.includes(t.id) ? " 🔗" : ""}</span>
+                  <span style={{ fontFamily: "'IBM Plex Mono', monospace", color: off ? COLOR.inkMuted : COLOR.emeraldSoft, textDecoration: off ? "line-through" : "none" }}>{fmt(t.amount)}</span>
+                  {!links.includes(t.id) && (
+                    <button onClick={() => toggleExclude(t.id)} title={off ? "Recompter cette transaction pour la charge" : "Ne plus compter cette transaction pour la charge (la charge repasse à payer)"}
+                      style={{ background: "transparent", border: `1px solid ${off ? COLOR.emeraldSoft : COLOR.clay}`, color: off ? COLOR.emeraldSoft : COLOR.claySoft, borderRadius: 8, padding: "3px 8px", fontSize: 11, cursor: "pointer", whiteSpace: "nowrap" }}>
+                      {off ? "Recompter" : "Décocher"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            <div style={{ fontSize: 11, color: COLOR.inkMuted, marginTop: 4, lineHeight: 1.5 }}>« Décocher » retire cette transaction de la charge pour ce mois seulement : elle reste une dépense normale et la charge repasse à payer.</div>
           </div>
         )}
 
