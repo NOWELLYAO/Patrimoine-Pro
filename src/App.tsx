@@ -166,6 +166,7 @@ async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs = 2
   }
 }
 
+let lastSyncError = "";
 async function fetchRemoteState(syncCode: string): Promise<{ data: any; updatedAt: string } | null> {
   if (!SYNC_ENABLED || !syncCode) return null;
   try {
@@ -178,11 +179,18 @@ async function fetchRemoteState(syncCode: string): Promise<{ data: any; updatedA
       headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}`, "Cache-Control": "no-cache" },
       cache: "no-store",
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      let body = ""; try { body = (await res.text()).slice(0, 160); } catch {}
+      lastSyncError = `Lecture refusée (HTTP ${res.status}) ${body}`;
+      return null;
+    }
     const rows = await res.json();
-    if (!rows?.[0]?.data) return null;
+    // Aucune ligne pour ce code (ex: base réinitialisée) : ce n'est PAS une erreur — on
+    // renvoie un état distant vide pour que la synchro y envoie les données locales.
+    if (!rows?.[0]?.data) { lastSyncError = ""; return { data: {}, updatedAt: "" }; }
+    lastSyncError = "";
     return { data: rows[0].data, updatedAt: rows[0].updated_at };
-  } catch { return null; }
+  } catch (e: any) { lastSyncError = `Lecture impossible : ${e?.message || e}`; return null; }
 }
 async function pushRemoteState(syncCode: string, data: any): Promise<boolean> {
   if (!SYNC_ENABLED || !syncCode) return false;
@@ -195,8 +203,12 @@ async function pushRemoteState(syncCode: string, data: any): Promise<boolean> {
       },
       body: JSON.stringify({ sync_code: syncCode, data, updated_at: new Date().toISOString() }),
     });
+    if (!res.ok) {
+      let body = ""; try { body = (await res.text()).slice(0, 160); } catch {}
+      lastSyncError = `Envoi refusé (HTTP ${res.status}) ${body}`;
+    } else lastSyncError = "";
     return res.ok;
-  } catch { return false; }
+  } catch (e: any) { lastSyncError = `Envoi impossible : ${e?.message || e}`; return false; }
 }
 
 // Vérif "légère" (quelques octets — juste l'horodatage, jamais la colonne "data" qui
@@ -14193,6 +14205,9 @@ function SauvegardeTab({ getSnapshot, restore, syncCode, setSyncCode, syncStatus
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
               <span style={{ width: 8, height: 8, borderRadius: "50%", background: statusLabel[syncStatus].color, display: "inline-block" }} />
               <span style={{ fontSize: 12.5, color: statusLabel[syncStatus].color }}>{statusLabel[syncStatus].text}</span>
+              {syncStatus === "error" && lastSyncError && (
+                <span style={{ flexBasis: "100%", fontSize: 11, color: COLOR.inkMuted, wordBreak: "break-word" }}>{lastSyncError}</span>
+              )}
               {syncCode && (
                 <span style={{
                   display: "flex", alignItems: "center", gap: 5, fontSize: 11, padding: "3px 9px", borderRadius: 20,
