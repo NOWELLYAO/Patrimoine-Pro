@@ -17359,12 +17359,30 @@ export default function GrandLivre() {
 
   // Chargement initial (ou reconnexion via ?sync=... dans l'URL) : synchronise dès que
   // possible, et débloque l'écran de choix (données de démarrage à vide) si ça réussit.
+  // L'écran reste sur « Synchronisation… » jusqu'à la fin de cette première synchro, pour
+  // ne jamais montrer quelques secondes des données locales périmées (flash de données
+  // incorrectes à l'ouverture sur téléphone). Repli après 8 s si le réseau est lent/coupé.
+  const [initialSyncDone, setInitialSyncDone] = useState(false);
   useEffect(() => {
-    if (!allLoaded || !SYNC_ENABLED || !syncCode) return;
+    if (!allLoaded) return;
+    if (!SYNC_ENABLED) { setInitialSyncDone(true); return; }
+    if (!syncCode) {
+      // Un code arrive peut-être via ?sync= : on attend qu'il soit appliqué.
+      let urlHasCode = false;
+      try { urlHasCode = !!(new URLSearchParams(window.location.search).get("sync") || "").trim(); } catch {}
+      if (!urlHasCode) setInitialSyncDone(true);
+      return;
+    }
+    let cancelled = false;
     (async () => {
-      await runSync();
+      await Promise.race([
+        runSync().catch(() => {}),
+        new Promise((r) => setTimeout(r, 8000)),
+      ]);
       if (txStartedEmpty) setDataGateResolved(true);
+      if (!cancelled) setInitialSyncDone(true);
     })();
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allLoaded, syncCode]);
 
@@ -17520,8 +17538,14 @@ export default function GrandLivre() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [transactions, monthlyObjective, chargeOverrides, includeGrundfosVoiture, fixedMonthCharges, fixedMonthState]);
 
-  if (!allLoaded) {
-    return <div style={{ minHeight: "100vh", background: COLOR.bg, color: COLOR.inkMuted, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'Inter', sans-serif" }}>Chargement…</div>;
+  if (!allLoaded || !initialSyncDone) {
+    return (
+      <div style={{ minHeight: "100dvh", background: COLOR.bg, color: COLOR.inkMuted, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 16, fontFamily: "'Inter', sans-serif" }}>
+        <style>{"@keyframes gl-spin{to{transform:rotate(360deg)}}"}</style>
+        <div style={{ width: 34, height: 34, borderRadius: "50%", border: `3px solid ${COLOR.hairline}`, borderTopColor: COLOR.gold, animation: "gl-spin 0.8s linear infinite" }} />
+        <div style={{ fontSize: 14 }}>Synchronisation de vos données…</div>
+      </div>
+    );
   }
 
   // Écran de choix bloquant : rien n'est jamais sauvegardé tant qu'un choix explicite
