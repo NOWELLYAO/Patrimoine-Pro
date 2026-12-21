@@ -17538,6 +17538,36 @@ export default function GrandLivre() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [transactions, monthlyObjective, chargeOverrides, includeGrundfosVoiture, fixedMonthCharges, fixedMonthState]);
 
+  // Valorisation Bourse + gain du jour, calculés au niveau racine pour être affichés
+  // dans l'en-tête ET réutilisables ailleurs (Diagnostic Financier notamment) — sur
+  // demande explicite de l'utilisateur (26/08/2026).
+  const bourseTotalValorisation = useMemo(
+    () => funds.reduce((sum, f) => sum + computeFundPosition(f.id, fundOperations, fundDailyValues).valorisation, 0),
+    [funds, fundOperations, fundDailyValues]
+  );
+  const bourseTotalDayChange = useMemo(() => {
+    let total = 0, hasAny = false;
+    funds.forEach((f) => {
+      const dc = computeFundPosition(f.id, fundOperations, fundDailyValues).dayChange;
+      if (dc !== null) { total += dc; hasAny = true; }
+    });
+    return hasAny ? total : null;
+  }, [funds, fundOperations, fundDailyValues]);
+  // Date réelle de la dernière VL connue — sur demande explicite de l'utilisateur
+  // (27/08/2026), après avoir remarqué que "+X aujourd'hui" restait affiché même
+  // quand la VL du jour n'avait pas encore été renseignée (le calcul compare en
+  // réalité les deux DERNIÈRES VL connues, pas forcément hier et aujourd'hui). Le
+  // libellé reflète maintenant la vraie date plutôt que de toujours dire "aujourd'hui".
+  const bourseLastValueDate = useMemo(() => {
+    let latest: string | null = null;
+    funds.forEach((f) => {
+      const d = computeFundPosition(f.id, fundOperations, fundDailyValues).lastValueDate;
+      if (d && (!latest || d > latest)) latest = d;
+    });
+    return latest;
+  }, [funds, fundOperations, fundDailyValues]);
+  const bourseDayChangeLabel = bourseLastValueDate === todayISO() ? "aujourd'hui" : bourseLastValueDate ? `au ${dateLabelFull(bourseLastValueDate)}` : "";
+
   if (!allLoaded || !initialSyncDone) {
     return (
       <div style={{ minHeight: "100dvh", background: COLOR.bg, color: COLOR.inkMuted, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 16, fontFamily: "'Inter', sans-serif" }}>
@@ -17574,35 +17604,6 @@ export default function GrandLivre() {
   }
 
   const lastNW = (() => { const s = liveNetWorthSeries(accounts, transactions); return s[s.length - 1][1]; })();
-  // Valorisation Bourse + gain du jour, calculés au niveau racine pour être affichés
-  // dans l'en-tête ET réutilisables ailleurs (Diagnostic Financier notamment) — sur
-  // demande explicite de l'utilisateur (26/08/2026).
-  const bourseTotalValorisation = useMemo(
-    () => funds.reduce((sum, f) => sum + computeFundPosition(f.id, fundOperations, fundDailyValues).valorisation, 0),
-    [funds, fundOperations, fundDailyValues]
-  );
-  const bourseTotalDayChange = useMemo(() => {
-    let total = 0, hasAny = false;
-    funds.forEach((f) => {
-      const dc = computeFundPosition(f.id, fundOperations, fundDailyValues).dayChange;
-      if (dc !== null) { total += dc; hasAny = true; }
-    });
-    return hasAny ? total : null;
-  }, [funds, fundOperations, fundDailyValues]);
-  // Date réelle de la dernière VL connue — sur demande explicite de l'utilisateur
-  // (27/08/2026), après avoir remarqué que "+X aujourd'hui" restait affiché même
-  // quand la VL du jour n'avait pas encore été renseignée (le calcul compare en
-  // réalité les deux DERNIÈRES VL connues, pas forcément hier et aujourd'hui). Le
-  // libellé reflète maintenant la vraie date plutôt que de toujours dire "aujourd'hui".
-  const bourseLastValueDate = useMemo(() => {
-    let latest: string | null = null;
-    funds.forEach((f) => {
-      const d = computeFundPosition(f.id, fundOperations, fundDailyValues).lastValueDate;
-      if (d && (!latest || d > latest)) latest = d;
-    });
-    return latest;
-  }, [funds, fundOperations, fundDailyValues]);
-  const bourseDayChangeLabel = bourseLastValueDate === todayISO() ? "aujourd'hui" : bourseLastValueDate ? `au ${dateLabelFull(bourseLastValueDate)}` : "";
 
   return (
     <div style={{ minHeight: "100vh", background: COLOR.bg, color: COLOR.ink, fontFamily: "'Inter', sans-serif", display: isMobile ? "block" : "flex" }}>
